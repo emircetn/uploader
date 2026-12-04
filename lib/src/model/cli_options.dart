@@ -11,10 +11,14 @@ class CliOptions {
   /// building anything.
   final bool uploadSymbols;
 
+  /// The job to run on its own, without building anything.
+  final String? runJob;
+
   const CliOptions({
     this.skipConfirmation = false,
     this.dryRun = false,
     this.audit = false,
     this.uploadSymbols = false,
+    this.runJob,
   });
 }

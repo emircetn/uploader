@@ -54,6 +54,19 @@ enum AndroidTrack {
   const AndroidTrack({required this.value});
 }
 
+/// A Play form factor. Its tracks are named `<value>:<track>`, such as
+/// `wear:internal`.
+enum FormFactor {
+  wear(value: "wear"),
+  tv(value: "tv"),
+  automotive(value: "automotive"),
+  androidXr(value: "android_xr");
+
+  final String value;
+
+  const FormFactor({required this.value});
+}
+
 enum ReleaseStatus {
   draft(value: "draft"),
   completed(value: "completed");

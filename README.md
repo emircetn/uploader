@@ -40,6 +40,7 @@ dart run uploader --yes        # no prompt, for CI
 dart run uploader --dry-run    # prints every command without running any
 dart run uploader --audit      # reports which plugins the Dart code reaches, uploads nothing
 dart run uploader --upload-symbols # retries archived symbol uploads that failed
+dart run uploader --run-job <name>  # runs one job for the current version, builds nothing
 dart run uploader --help
 ```
 
@@ -59,6 +60,7 @@ uploader:
     track: internal # internal, alpha, beta
     releaseStatus: completed # completed, draft. default: completed
     skslPath: null
+    additionalBundles: [] # see "Wear OS and other form factors"
   appDistributionConfig:
     androidBuildType: abb # abb, apk
     androidTesters:
@@ -133,6 +135,56 @@ test tracks and the production rollout stays a Play Console decision.
 
 Only `platform` and `uploadType` are required. Every other key falls back to
 the default shown above.
+
+### Wear OS and other form factors
+
+An app can ship more than the Flutter bundle under the same package name, such
+as a Wear OS app in its own Gradle module. `additionalBundles` uploads each such
+module's bundle in the same Play edit as the Flutter one, released on the
+module's form factor track. The edit is committed only when every bundle and
+every track went through, so the phone and the watch builds are published
+together or not at all.
+
+```yaml
+uploader:
+  playStoreConfig:
+    path: android/deploy_config.json
+    track: internal
+    additionalBundles:
+      - module: wear
+        formFactor: wear
+```
+
+| Key | Required | Default |
+|---|---|---|
+| `module` | yes | Gradle module, as `settings.gradle` includes it, such as `wear` or `features:wear` |
+| `formFactor` | yes | `wear`, `tv`, `automotive` or `android_xr` |
+| `track` | no | the main track on the form factor's track: `wear:internal` for `track: internal`. Must start with the form factor's prefix, such as `wear:` |
+
+How it runs:
+
+- Nothing extra is built. `flutter build appbundle` runs Gradle's
+  `bundleRelease` (or `bundle<Flavor>Release`) without naming a project, and
+  Gradle runs a task named that way in every module that has it. A module
+  `settings.gradle` includes is therefore built by the store build, with the
+  JDK and the build environment Flutter uses.
+- Flutter writes `flutter.versionCode` and `flutter.versionName` to
+  `android/local.properties` before Gradle starts, so a module reading them
+  there follows `--build-number` and `--build-name`.
+- With `--flavor`, the module is built only if it has the same flavor.
+- The bundle is found in `build/<module>/outputs/bundle/` or
+  `android/<module>/build/outputs/bundle/`. Bundles an earlier build left there
+  are removed before the store build, so the uploaded one is always this run's.
+- Additional bundles go to Play only. App Distribution and crash symbol
+  uploads cover the Flutter app alone.
+
+Before the first upload:
+
+- Add the form factor in Play Console (Test and release > Advanced settings >
+  Form factors). Without it the track update fails and nothing is committed.
+- Sign the module with the same upload key as the app.
+- Give the module version codes that never collide with the app's, such as
+  `100000000 + flutter.versionCode` read from `local.properties`.
 
 ## iOS size check
 
@@ -319,6 +371,68 @@ A build whose Firebase app id could not be read is read again from
 `google-services.json` or `GoogleService-Info.plist`. A pending upload whose
 destination has since been removed from `symbols` is marked skipped.
 `--dry-run` lists what it would send.
+
+## Jobs
+
+`jobs` are shell commands run once at the end of a run whose uploads all
+went through, whichever targets it uploaded to, after the project is
+restored from any plugin stubs:
+
+```yaml
+uploader:
+  jobs:
+    - name: releaseFeed
+      run: dart tool/release_feed.dart --previous-build {previousBuild} --previous-build-commit {previousBuildCommit}
+      failOnError: false # default
+```
+
+A job runs in the project folder. A failing job warns and the run goes on,
+since the build is already out; with `failOnError: true` it fails the run.
+Jobs run one after another; a failing job does not stop the ones after it.
+
+### Placeholders
+
+| Placeholder | Value |
+|---|---|
+| `{appName}`, `{version}`, `{buildNumber}`, `{fullVersion}` | the build, `--build-name` and `--build-number` winning over `pubspec.yaml` |
+| `{gitCommit}` | the commit the project is on |
+| `{platform}`, `{uploadType}` | as configured |
+| `{previousBuild}`, `{previousBuildCommit}` | the last build of the same version uploaded before this one; for the first build of a version, the previous version |
+| `{previousVersion}`, `{previousVersionCommit}` | the last build of the highest version below this one, or what `jobsPreviousVersion` names |
+
+Values are shell quoted. A job naming a placeholder the build has no value
+for, such as `{previousBuildCommit}` before any build was recorded, is
+skipped with a warning.
+
+### Release history
+
+Every run whose uploads went through records the build's version, number
+and commit in `~/.uploader/releases/<app>.json`, whether or not jobs are
+configured, so the next run knows what came before it. Uploading the same
+version and number again replaces its entry. The commit is `HEAD`: changes
+that were not committed when the build was made are not in it.
+
+`jobsPreviousVersion` replaces the previous version, for a run that should
+compare with something else, such as before any build was recorded:
+
+```yaml
+uploader:
+  jobsPreviousVersion: "2.6.3" # a recorded version, a recorded build such as 2.6.3+170, or a git commit, tag or branch
+```
+
+A recorded version stands for its last build. It also stands for the
+previous build when the version has no earlier build. A value that names
+nothing stops the run before anything is built. It stays in effect until it
+is removed, so take it out once the run it was for is done. The
+confirmation screen shows both baselines.
+
+```sh
+dart run uploader --run-job releaseFeed
+```
+
+runs one job for the version in `pubspec.yaml` without building, against
+the history as it is; a build already recorded is never its own baseline,
+so a job can be repeated after its run. `--dry-run` prints the command.
 
 ## Trimming plugins and assets
 

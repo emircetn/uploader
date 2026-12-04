@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:collection/collection.dart';
 import 'package:uploader/src/enum/enums.dart';
 import 'package:uploader/src/helper/app_distribution_helper.dart';
+import 'package:uploader/src/helper/git_helper.dart';
 import 'package:uploader/src/helper/secret_helper.dart';
 import 'package:uploader/src/model/app_detail.dart';
 import 'package:uploader/src/model/archived_build.dart';
@@ -121,7 +122,7 @@ class SymbolService {
                 buildParameters: buildParameters,
               )
             : null,
-        gitCommit: _gitCommit(),
+        gitCommit: GitHelper(projectRoot: projectRoot).headCommit(),
       );
     } catch (e) {
       return Printer.error(
@@ -438,20 +439,6 @@ class SymbolService {
   Future<String?> _firebaseAppId(AppPlatform platform) async {
     final account = await AppDistributionHelper().getAccountConfig(platform);
     return platform == AppPlatform.ios ? account?.iosId : account?.androidId;
-  }
-
-  String? _gitCommit() {
-    try {
-      final result = Process.runSync("git", [
-        "rev-parse",
-        "HEAD",
-      ], workingDirectory: projectRoot);
-      if (result.exitCode != 0) return null;
-      final commit = "${result.stdout}".trim();
-      return commit.isEmpty ? null : commit;
-    } catch (_) {
-      return null;
-    }
   }
 
   void _info(AppPlatform platform, String text) => switch (platform) {

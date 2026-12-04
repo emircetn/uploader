@@ -5,15 +5,19 @@ import "package:uploader/src/config/uploader_config.dart";
 import "package:uploader/src/enum/enums.dart";
 import "package:uploader/src/helper/app_distribution_helper.dart";
 import "package:uploader/src/helper/firebase_account_helper.dart";
+import "package:uploader/src/helper/git_helper.dart";
 import "package:uploader/src/helper/parse_helper.dart";
 import "package:uploader/src/helper/secret_helper.dart";
 import "package:uploader/src/model/app_detail.dart";
+import "package:uploader/src/model/release_record.dart";
 import "package:uploader/src/model/symbols_config.dart";
 import "package:uploader/src/service/android_upload_service.dart";
 import "package:uploader/src/service/ios_upload_service.dart";
+import "package:uploader/src/service/job_service.dart";
 import "package:uploader/src/service/plugin_guard_service.dart";
 import "package:uploader/src/service/plugin_stub_service.dart";
 import "package:uploader/src/service/process_service.dart";
+import "package:uploader/src/service/release_history.dart";
 import "package:uploader/src/service/symbol/symbol_service.dart";
 import 'package:uploader/src/util/printer.dart';
 import "package:uploader/src/util/string_utils.dart";
@@ -54,9 +58,33 @@ class UploaderManager {
         return Printer.error("[symbols] ${e.message}");
       }
 
+      // Resolved before the details are confirmed, so a
+      // `jobsPreviousVersion` that names nothing stops the run before
+      // anything is built.
+      ({ReleaseHistory history, JobContext context})? release;
+      String? releaseError;
+      if (!config.isAudit) {
+        try {
+          release = _prepareRelease(appDetail);
+        } on FormatException catch (e) {
+          releaseError = e.message;
+        } on StateError catch (e) {
+          releaseError = e.message;
+        }
+      }
+      if (releaseError != null) {
+        if (config.jobs.isNotEmpty) {
+          return Printer.error("[jobs] $releaseError");
+        }
+        Printer.warning(
+          "[release history] $releaseError; this build is not recorded",
+        );
+      }
+
       showProjectDetails(
         appDetail,
         crashlytics: await _resolveCrashlyticsTarget(),
+        jobContext: release?.context,
       );
 
       if (config.isDryRun) {
@@ -83,6 +111,8 @@ class UploaderManager {
 
       if (!pluginStubService.checkProject()) return false;
 
+      var isUploaded = false;
+      var isSymbolsUploaded = true;
       pluginStubService.backUp();
       try {
         final analysis = await pluginGuardService.analyse();
@@ -102,18 +132,88 @@ class UploaderManager {
         if (!isSafe) return false;
 
         try {
-          final isUploaded = await _runUploads(symbolService);
+          isUploaded = await _runUploads(symbolService);
           // After the distribution uploads, so a slow or failing crash
           // reporter never holds back a release.
-          final isSymbolsUploaded =
-              await symbolService?.uploadArchived() ?? true;
-          return isUploaded && isSymbolsUploaded;
+          isSymbolsUploaded = await symbolService?.uploadArchived() ?? true;
         } finally {
           symbolService?.prune();
         }
       } finally {
         await pluginStubService.restore();
       }
+
+      if (!isUploaded) return false;
+      if (release == null) return isSymbolsUploaded;
+
+      // After the project is restored, so a job that runs `dart` or
+      // `flutter` sees the project's own dependencies, not the stubs.
+      _recordRelease(release.history, release.context);
+      final isJobsDone = await JobService(
+        jobs: config.jobs,
+        processService: ProcessService(dryRun: config.isDryRun),
+        projectRoot: Directory.current.path,
+      ).runAll(release.context);
+      return isSymbolsUploaded && isJobsDone;
+    }
+  }
+
+  ({ReleaseHistory history, JobContext context}) _prepareRelease(
+    AppDetail appDetail,
+  ) {
+    final projectRoot = Directory.current.path;
+    final history = ReleaseHistory.forApp(
+      appDetail.appName,
+      projectRoot: projectRoot,
+      environment: Platform.environment,
+    );
+    final context = JobContext.resolve(
+      appDetail: appDetail,
+      // The store build's parameters when a run makes both, as the store
+      // build is the one released.
+      buildParameters: config.buildParametersFor(config.builtTargets.last),
+      platform: config.platform,
+      uploadType: config.uploadType,
+      history: history,
+      git: GitHelper(projectRoot: projectRoot),
+      previousVersionRef: config.jobsPreviousVersion,
+    );
+    return (history: history, context: context);
+  }
+
+  /// Records the uploaded build, so the next run's jobs can compare with it.
+  void _recordRelease(ReleaseHistory history, JobContext context) {
+    final commit = context.gitCommit;
+    if (commit == null) {
+      Printer.warning(
+        "[release history] ${context.fullVersion} is not recorded: the "
+        "project is not in a git repository",
+      );
+      return;
+    }
+    if (config.isDryRun) {
+      Printer.info(
+        "[release history] would record ${context.fullVersion} at $commit "
+        "in ${history.file.path}",
+      );
+      return;
+    }
+    void warn(String reason) => Printer.warning(
+      "[release history] ${context.fullVersion} is not recorded: $reason",
+    );
+    try {
+      history.record(
+        ReleaseRecord(
+          version: context.version,
+          buildNumber: context.buildNumber,
+          gitCommit: commit,
+          uploadedAt: DateTime.now(),
+        ),
+      );
+    } on FormatException catch (e) {
+      warn(e.message);
+    } on FileSystemException catch (e) {
+      warn("$e");
     }
   }
 
@@ -173,6 +273,7 @@ class UploaderManager {
   void showProjectDetails(
     AppDetail appDetail, {
     CrashlyticsTarget? crashlytics,
+    JobContext? jobContext,
   }) {
     final platform = config.platform;
     final uploadType = config.uploadType;
@@ -316,6 +417,30 @@ class UploaderManager {
       );
     }
 
+    if (config.jobs.isNotEmpty && jobContext != null) {
+      final baseline = jobContext.baseline;
+      info.writeln();
+      info.writeln("---- Jobs ----");
+      info.writeln(
+        _formatField("Run", config.jobs.map((job) => job.name).join(", ")),
+      );
+      info.writeln(
+        _formatField(
+          "Previous Build",
+          baseline.previousBuild?.description ?? "none recorded",
+        ),
+      );
+      info.writeln(
+        _formatField(
+          "Previous Version",
+          baseline.previousVersion == null
+              ? "none recorded (set uploader.jobsPreviousVersion)"
+              : "${baseline.previousVersion!.description}"
+                    "${config.jobsPreviousVersion != null ? " from jobsPreviousVersion" : ""}",
+        ),
+      );
+    }
+
     final allowedPluginsPath = config.allowedPluginsPath;
     if (allowedPluginsPath != null) {
       info.writeln();
@@ -395,6 +520,9 @@ class UploaderManager {
       info.writeln(
         _formatField("Release Status", playStoreConfig.releaseStatus.value),
       );
+      for (final bundle in playStoreConfig.additionalBundles) {
+        info.writeln(_formatField("Bundle (${bundle.module})", bundle.track));
+      }
     }
 
     Printer.info("$info");

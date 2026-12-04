@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:googleapis/androidpublisher/v3.dart';
 import 'package:googleapis_auth/auth_io.dart';
+import 'package:uploader/src/config/android/additional_bundle_config.dart';
 import 'package:uploader/src/config/android/android_account_config.dart';
 import 'package:uploader/src/config/uploader_config.dart';
 import 'package:uploader/src/constants/path_constants.dart';
@@ -18,9 +19,23 @@ class AndroidUploadService {
   /// configured.
   final SymbolService? symbolService;
 
-  AndroidUploadService(this.config, {this.symbolService});
+  final ProcessService processService;
 
-  late final processService = ProcessService(dryRun: config.isDryRun);
+  /// Opens the Play Developer API; replaced in tests.
+  final Future<AndroidPublisherApi> Function(AndroidAccountConfig)
+  _createPublisher;
+
+  AndroidUploadService(
+    this.config, {
+    this.symbolService,
+    ProcessService? processService,
+    Future<AndroidPublisherApi> Function(AndroidAccountConfig)? createPublisher,
+  }) : processService =
+           processService ?? ProcessService(dryRun: config.isDryRun),
+       _createPublisher = createPublisher ?? _playPublisher;
+
+  List<AdditionalBundleConfig> get _additionalBundles =>
+      config.playStoreConfig!.additionalBundles;
 
   Future<bool> upload(String? firebaseAppId) async {
     Printer.infoAndroid(
@@ -46,8 +61,28 @@ class AndroidUploadService {
     if (uploadType.availableOnStore) {
       // Built separately from the App Distribution artifact so the two can
       // carry different parameters. In abb mode that means two bundles when
-      // both targets are requested.
+      // both targets are requested. Its Gradle bundle task runs without a
+      // project, so every module with that task, such as a Wear OS app, is
+      // built too; old bundles are removed first so the found ones are new.
+      if (!config.isDryRun) {
+        for (final bundle in _additionalBundles) {
+          for (final file in _bundlesOf(bundle)) {
+            file.deleteSync();
+          }
+        }
+      }
       if (!await buildAbb(BuildTarget.store)) return false;
+      if (!config.isDryRun) {
+        for (final bundle in _additionalBundles) {
+          if (_bundlesOf(bundle).length != 1) {
+            return Printer.error(
+              "[android] process cannot continue because the build did not "
+              "write one ${bundle.module} bundle. Check that settings.gradle "
+              "includes it and, with --flavor, that it has the same flavor",
+            );
+          }
+        }
+      }
 
       final isSuccess = await uploadToPlayConsole(
         accountConfig: config.playStoreConfig!.accountConfig!,
@@ -85,6 +120,21 @@ class AndroidUploadService {
 
     return await _handleSymbols(target);
   }
+
+  /// The bundles in [bundle]'s build folder: under the root `build/` when
+  /// `android/build.gradle` moves it there, as the Flutter template does, or
+  /// under the module.
+  List<File> _bundlesOf(AdditionalBundleConfig bundle) => [
+    for (final path in [
+      "build/${bundle.projectName}/outputs/bundle",
+      "android/${bundle.projectName}/build/outputs/bundle",
+    ])
+      if (Directory(path).existsSync())
+        ...Directory(path)
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where((file) => file.path.endsWith(".aab")),
+  ];
 
   Future<bool> buildApk() async {
     Printer.infoAndroid("[android] apk building...");
@@ -188,6 +238,12 @@ class AndroidUploadService {
         "'${playStoreConfig.track.value}' with status "
         "'${playStoreConfig.releaseStatus.value}'",
       );
+      for (final bundle in _additionalBundles) {
+        Printer.info(
+          "[android] would upload the ${bundle.module} bundle on track "
+          "'${bundle.track}' in the same edit",
+        );
+      }
       return true;
     }
 
@@ -198,48 +254,54 @@ class AndroidUploadService {
     );
   }
 
+  /// Uploads every bundle and releases each on its track in one edit, which
+  /// is committed only when all of them succeeded.
   Future<bool> _uploadToPlayConsole(AndroidAccountConfig accountConfig) async {
     final playStoreConfig = config.playStoreConfig!;
+    final packageName = playStoreConfig.packageName;
+    final status = playStoreConfig.releaseStatus.value;
+    final tracks = [
+      (track: playStoreConfig.track.value, file: File(PathConstants.abbPath)),
+      for (final bundle in _additionalBundles)
+        (track: bundle.track, file: _bundlesOf(bundle).single),
+    ];
 
     try {
-      final credential = await _createCredentials(accountConfig);
-      final androidPublisher = AndroidPublisherApi(credential);
+      final androidPublisher = await _createPublisher(accountConfig);
 
-      final edits = await androidPublisher.edits.insert(
+      final editId = (await androidPublisher.edits.insert(
         AppEdit(),
-        playStoreConfig.packageName,
-      );
-
-      final editId = edits.id;
+        packageName,
+      )).id;
       if (editId == null) return false;
 
-      final abbFile = File(PathConstants.abbPath);
-      final Stream<List<int>> stream = abbFile.openRead();
+      final versionCodes = [
+        for (final (track: _, :file) in tracks)
+          (await androidPublisher.edits.bundles.upload(
+            packageName,
+            editId,
+            uploadMedia: Media(file.openRead(), await file.length()),
+          )).versionCode,
+      ];
 
-      final bundle = await androidPublisher.edits.bundles.upload(
-        playStoreConfig.packageName,
-        editId,
-        uploadMedia: Media(stream, await abbFile.length()),
-      );
+      for (final (index, (:track, file: _)) in tracks.indexed) {
+        await androidPublisher.edits.tracks.update(
+          Track(
+            track: track,
+            releases: [
+              TrackRelease(
+                versionCodes: ["${versionCodes[index]}"],
+                status: status,
+              ),
+            ],
+          ),
+          packageName,
+          editId,
+          track,
+        );
+      }
 
-      final versionCode = bundle.versionCode;
-
-      await androidPublisher.edits.tracks.update(
-        Track(
-          track: playStoreConfig.track.value,
-          releases: [
-            TrackRelease(
-              versionCodes: ["$versionCode"],
-              status: playStoreConfig.releaseStatus.value,
-            ),
-          ],
-        ),
-        playStoreConfig.packageName,
-        editId,
-        playStoreConfig.track.value,
-      );
-
-      await androidPublisher.edits.commit(playStoreConfig.packageName, editId);
+      await androidPublisher.edits.commit(packageName, editId);
     } catch (e) {
       Printer.error("$e");
       return Printer.error(
@@ -250,12 +312,15 @@ class AndroidUploadService {
 
     return Printer.success(
       "ABB file uploaded to Play Console "
-      "(track: ${playStoreConfig.track.value}, "
-      "status: ${playStoreConfig.releaseStatus.value})",
+      "(track: ${tracks.map((t) => t.track).join(", ")}, status: $status)",
     );
   }
 
-  Future<AutoRefreshingAuthClient> _createCredentials(
+  static Future<AndroidPublisherApi> _playPublisher(
+    AndroidAccountConfig accountConfig,
+  ) async => AndroidPublisherApi(await _createCredentials(accountConfig));
+
+  static Future<AutoRefreshingAuthClient> _createCredentials(
     AndroidAccountConfig accountConfig,
   ) async {
     return await clientViaServiceAccount(

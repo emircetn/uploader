@@ -274,4 +274,138 @@ uploader:
       expect(params.verifyPluginStubs, isFalse);
     });
   });
+
+  group('additionalBundles', () {
+    PubspecParameters parseBundles(String bundles, {String track = ''}) =>
+        parse('''
+uploader:
+  playStoreConfig:
+    path: android/deploy_config.json
+$track    additionalBundles:
+$bundles
+''');
+
+    Matcher throwsMessage(String message) => throwsA(
+      isA<FormatException>().having(
+        (e) => e.message,
+        "message",
+        contains(message),
+      ),
+    );
+
+    test('are empty when not configured', () {
+      expect(
+        parse('uploader:\n  platform: all\n').androidAdditionalBundles,
+        isEmpty,
+      );
+    });
+
+    test('a wear module follows the main track', () {
+      final bundles = parseBundles('''
+      - module: wear
+        formFactor: wear
+''').androidAdditionalBundles;
+
+      expect(bundles, hasLength(1));
+      final bundle = bundles.single;
+      expect(bundle.module, "wear");
+      expect(bundle.track, "wear:internal");
+      expect(bundle.projectName, "wear");
+    });
+
+    test('the track can be overridden', () {
+      final bundle = parseBundles('''
+      - module: wear
+        formFactor: wear
+        track: wear:alpha
+''').androidAdditionalBundles.single;
+
+      expect(bundle.track, "wear:alpha");
+    });
+
+    test('a nested module builds under its last name', () {
+      final bundle = parseBundles('''
+      - module: features:wear
+        formFactor: wear
+''').androidAdditionalBundles.single;
+
+      expect(bundle.projectName, "wear");
+    });
+
+    for (final mainTrack in AndroidTrack.values) {
+      for (final formFactor in FormFactor.values) {
+        test('${formFactor.value} on ${mainTrack.value} defaults to '
+            '${formFactor.value}:${mainTrack.value}', () {
+          final bundle = parseBundles('''
+      - module: extra
+        formFactor: ${formFactor.value}
+''', track: '    track: ${mainTrack.value}\n').androidAdditionalBundles.single;
+
+          expect(bundle.track, "${formFactor.value}:${mainTrack.value}");
+        });
+      }
+    }
+
+    test('a track of another form factor is rejected', () {
+      expect(
+        () => parseBundles('''
+      - module: wear
+        formFactor: wear
+        track: internal
+'''),
+        throwsMessage("track must start with 'wear:', not internal"),
+      );
+    });
+
+    test('an unknown form factor lists the valid ones', () {
+      expect(
+        () => parseBundles('''
+      - module: wear
+        formFactor: watch
+'''),
+        throwsMessage(
+          "formFactor must be one of wear, tv, automotive, android_xr",
+        ),
+      );
+    });
+
+    test('a missing form factor is rejected', () {
+      expect(
+        () => parseBundles('      - module: wear\n'),
+        throwsMessage("formFactor must be one of"),
+      );
+    });
+
+    test('an empty module is rejected', () {
+      expect(
+        () => parseBundles('''
+      - module: ""
+        formFactor: wear
+'''),
+        throwsMessage("module must be a non-empty string"),
+      );
+      expect(
+        () => parseBundles('      - formFactor: wear\n'),
+        throwsMessage("additionalBundles[0].module is required"),
+      );
+    });
+
+    test('an unknown key is rejected', () {
+      expect(
+        () => parseBundles('''
+      - module: wear
+        formFactor: wear
+        bundlePath: build/wear.aab
+'''),
+        throwsMessage("unknown key(s) bundlePath"),
+      );
+    });
+
+    test('a value that is not a list is rejected', () {
+      expect(
+        () => parseBundles('      module: wear\n'),
+        throwsMessage("additionalBundles must be a list"),
+      );
+    });
+  });
 }

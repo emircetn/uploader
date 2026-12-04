@@ -7,6 +7,9 @@ class PubspecKeys {
   static const String track = 'track';
   static const String skslPath = 'skslPath';
   static const String releaseStatus = 'releaseStatus';
+  static const String additionalBundles = 'additionalBundles';
+  static const String module = 'module';
+  static const String formFactor = 'formFactor';
 
   static const String testFlightConfig = 'testFlightConfig';
 
@@ -58,4 +61,8 @@ class PubspecKeys {
   static const String commands = 'commands';
   static const String name = 'name';
   static const String run = 'run';
+
+  static const String jobs = 'jobs';
+  static const String jobsPreviousVersion = 'jobsPreviousVersion';
+  static const String failOnError = 'failOnError';
 }
