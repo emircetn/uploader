@@ -1,6 +1,8 @@
 import 'package:collection/collection.dart';
+import 'package:uploader/src/config/android/additional_bundle_config.dart';
 import 'package:uploader/src/constants/pubspec_keys.dart';
 import 'package:uploader/src/enum/enums.dart';
+import 'package:uploader/src/model/job_config.dart';
 import 'package:uploader/src/model/data_source.dart';
 import 'package:uploader/src/model/plugin_stub_config.dart';
 import 'package:uploader/src/model/symbols_config.dart';
@@ -18,6 +20,10 @@ class PubspecParameters {
   final AndroidTrack androidTrack;
   final String? androidSkslPath;
   final ReleaseStatus androidReleaseStatus;
+
+  /// Bundles of other Gradle modules, such as a Wear OS app, uploaded with
+  /// the Flutter bundle. Empty when `additionalBundles` is not configured.
+  final List<AdditionalBundleConfig> androidAdditionalBundles;
 
   //appDistribution
   final AndroidBuildType appDistributionAndroidBuildType;
@@ -60,6 +66,14 @@ class PubspecParameters {
   /// not configured, which leaves runs exactly as they were.
   final SymbolsConfig? symbols;
 
+  /// Commands run once the uploads of a run all went through. Empty when
+  /// `jobs` is not configured.
+  final List<JobConfig> jobs;
+
+  /// A recorded version or a git ref jobs take as the previous version in
+  /// place of the one the release history gives.
+  final String? jobsPreviousVersion;
+
   bool get checkIosStoreParameters => checkString(testFlightConfigPath);
 
   bool get checkAndroidStoreParameters => checkString(playStoreConfigPath);
@@ -72,6 +86,7 @@ class PubspecParameters {
     this.androidTrack = AndroidTrack.internal,
     required this.androidSkslPath,
     this.androidReleaseStatus = ReleaseStatus.completed,
+    this.androidAdditionalBundles = const [],
     this.appDistributionAndroidBuildType = AndroidBuildType.abb,
     required this.appDistributionAndroidTesters,
     required this.appDistributionIosTesters,
@@ -91,6 +106,8 @@ class PubspecParameters {
     this.allowedPluginsPath,
     this.verifyPluginStubs = true,
     this.symbols,
+    this.jobs = const [],
+    this.jobsPreviousVersion,
   });
 
   factory PubspecParameters.fromPubspec(Map<dynamic, dynamic> map) {
@@ -103,6 +120,12 @@ class PubspecParameters {
     final androidTestersMap =
         appDistributionConfig?[PubspecKeys.androidTesters];
     final iosTestersMap = appDistributionConfig?[PubspecKeys.iosTesters];
+
+    final androidTrack =
+        AndroidTrack.values.firstWhereOrNull(
+          (track) => track.value == playStoreConfigMap?[PubspecKeys.track],
+        ) ??
+        AndroidTrack.internal;
 
     return PubspecParameters(
       uploadType: uploaderMap == null
@@ -118,11 +141,7 @@ class PubspecParameters {
             ),
       testFlightConfigPath: testFlightConfigMap?[PubspecKeys.path],
       playStoreConfigPath: playStoreConfigMap?[PubspecKeys.path],
-      androidTrack:
-          AndroidTrack.values.firstWhereOrNull(
-            (track) => track.value == playStoreConfigMap?[PubspecKeys.track],
-          ) ??
-          AndroidTrack.internal,
+      androidTrack: androidTrack,
       androidSkslPath: playStoreConfigMap?[PubspecKeys.skslPath],
       androidReleaseStatus:
           ReleaseStatus.values.firstWhereOrNull(
@@ -130,6 +149,10 @@ class PubspecParameters {
                 status.value == playStoreConfigMap?[PubspecKeys.releaseStatus],
           ) ??
           ReleaseStatus.completed,
+      androidAdditionalBundles: _parseAdditionalBundles(
+        playStoreConfigMap?[PubspecKeys.additionalBundles],
+        mainTrack: androidTrack,
+      ),
       appDistributionAndroidBuildType:
           AndroidBuildType.values.firstWhereOrNull(
             (buildType) =>
@@ -189,7 +212,134 @@ class PubspecParameters {
       allowedPluginsPath: uploaderMap?[PubspecKeys.allowedPluginsPath],
       verifyPluginStubs: uploaderMap?[PubspecKeys.verifyPluginStubs] ?? true,
       symbols: _parseSymbols(uploaderMap?[PubspecKeys.symbols]),
+      jobs: _parseJobs(uploaderMap?[PubspecKeys.jobs]),
+      jobsPreviousVersion: _parseJobsPreviousVersion(
+        uploaderMap?[PubspecKeys.jobsPreviousVersion],
+        hasJobs: uploaderMap?[PubspecKeys.jobs] != null,
+      ),
     );
+  }
+
+  static String? _parseJobsPreviousVersion(
+    dynamic value, {
+    required bool hasJobs,
+  }) {
+    const key = PubspecKeys.jobsPreviousVersion;
+    if (value == null) return null;
+    if (value is num) {
+      throw FormatException(
+        'uploader.$key must be quoted, such as "$value", or YAML reads it '
+        "as a number",
+      );
+    }
+    if (!hasJobs) {
+      throw const FormatException(
+        "uploader.$key is read by jobs; uploader.jobs is not configured",
+      );
+    }
+    return _parseString(value, key);
+  }
+
+  static List<JobConfig> _parseJobs(dynamic value) {
+    if (value == null) return const [];
+    if (value is! Iterable) {
+      throw const FormatException(
+        "uploader.jobs must be a list of {name, run, failOnError}",
+      );
+    }
+
+    final jobs = <JobConfig>[];
+    for (final (index, job) in value.indexed) {
+      final key = "jobs[$index]";
+      if (job is! Map) {
+        throw FormatException("uploader.$key must be a map with name and run");
+      }
+      _checkKeys(job, key, const {
+        PubspecKeys.name,
+        PubspecKeys.run,
+        PubspecKeys.failOnError,
+      });
+
+      final name = _parseString(job[PubspecKeys.name], "$key.name");
+      if (name == null) throw FormatException("uploader.$key.name is required");
+      if (jobs.any((other) => other.name == name)) {
+        throw FormatException("uploader.jobs has two jobs named $name");
+      }
+
+      final run = _parseString(job[PubspecKeys.run], "$key.run");
+      if (run == null) throw FormatException("uploader.$key.run is required");
+
+      final failOnError = job[PubspecKeys.failOnError] ?? false;
+      if (failOnError is! bool) {
+        throw FormatException(
+          "uploader.$key.failOnError must be true or false, not $failOnError",
+        );
+      }
+
+      jobs.add(JobConfig(name: name, run: run, failOnError: failOnError));
+    }
+    return jobs;
+  }
+
+  static List<AdditionalBundleConfig> _parseAdditionalBundles(
+    dynamic value, {
+    required AndroidTrack mainTrack,
+  }) {
+    const key =
+        "${PubspecKeys.playStoreConfig}.${PubspecKeys.additionalBundles}";
+    if (value == null) return const [];
+    if (value is! Iterable) {
+      throw const FormatException(
+        "uploader.$key must be a list, such as [{module: wear, formFactor: wear}]",
+      );
+    }
+
+    final bundles = <AdditionalBundleConfig>[];
+    for (final (index, bundle) in value.indexed) {
+      final itemKey = "$key[$index]";
+      if (bundle is! Map) {
+        throw FormatException(
+          "uploader.$itemKey must be a map with module and formFactor",
+        );
+      }
+      _checkKeys(bundle, itemKey, const {
+        PubspecKeys.module,
+        PubspecKeys.formFactor,
+        PubspecKeys.track,
+      });
+
+      final module = _parseString(
+        bundle[PubspecKeys.module],
+        "$itemKey.module",
+      );
+      if (module == null) {
+        throw FormatException("uploader.$itemKey.module is required");
+      }
+
+      final formFactorValue = bundle[PubspecKeys.formFactor];
+      final formFactor = FormFactor.values.firstWhereOrNull(
+        (formFactor) => formFactor.value == formFactorValue,
+      );
+      if (formFactor == null) {
+        throw FormatException(
+          "uploader.$itemKey.formFactor must be one of "
+          "${FormFactor.values.map((formFactor) => formFactor.value).join(", ")}",
+        );
+      }
+
+      final track =
+          _parseString(bundle[PubspecKeys.track], "$itemKey.track") ??
+          "${formFactor.value}:${mainTrack.value}";
+      if (!track.startsWith("${formFactor.value}:")) {
+        throw FormatException(
+          "uploader.$itemKey.track must start with '${formFactor.value}:', "
+          "not $track",
+        );
+      }
+
+      bundles.add(AdditionalBundleConfig(module: module, track: track));
+    }
+    return bundles;
   }
 
   static SymbolsConfig? _parseSymbols(dynamic value) {

@@ -1,3 +1,19 @@
+## 1.4.0
+
+### Wear OS and other form factors
+
+- Added `playStoreConfig.additionalBundles`: bundles of other Gradle modules of the same app, such as a Wear OS app, are uploaded in the same Play edit as the Flutter bundle, each released on its form factor track (`wear:internal` by default for `track: internal`). The edit is committed only when every bundle and track went through. See "Wear OS and other form factors" in the README
+- The modules are built by the store `flutter build appbundle` itself, whose Gradle task runs in every module that has it; the uploader finds each bundle in the module's build folder and removes bundles left by an earlier build first
+- `formFactor`, `track` and unknown keys under `additionalBundles` are checked before anything is built; a track of another form factor is rejected
+- The confirmation screen and `--dry-run` list each additional bundle with its track
+
+### Jobs
+
+- Added `jobs`: shell commands run once at the end of a run whose uploads all went through, after the project is restored from plugin stubs. A failing job warns unless `failOnError` is set. See "Jobs" in the README
+- Every successful run records the build's version, number and commit in `~/.uploader/releases/<app>.json`. Jobs get the previous build of the same version and the previous version through placeholders such as `{previousBuildCommit}` and `{previousVersionCommit}`; a job whose placeholder has no value is skipped
+- Added `jobsPreviousVersion` to name the previous version (a recorded version or a git ref) in place of the recorded one, and `--run-job` to run one job without building
+- The confirmation screen lists the jobs with both baselines
+
 ## 1.3.0
 
 ### Crash symbols

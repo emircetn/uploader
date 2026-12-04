@@ -3,6 +3,7 @@ import 'package:uploader/src/config/app_distribution/app_distribution_config.dar
 import 'package:uploader/src/config/ios/ios_config.dart';
 import 'package:uploader/src/enum/enums.dart';
 import 'package:uploader/src/model/cli_options.dart';
+import 'package:uploader/src/model/job_config.dart';
 import 'package:uploader/src/model/plugin_stub_config.dart';
 import 'package:uploader/src/model/symbols_config.dart';
 
@@ -41,6 +42,9 @@ class UploaderConfig {
   /// Null when symbols are neither archived nor uploaded.
   final SymbolsConfig? symbols;
 
+  final List<JobConfig> jobs;
+  final String? jobsPreviousVersion;
+
   final CliOptions cliOptions;
 
   UploaderConfig({
@@ -62,6 +66,8 @@ class UploaderConfig {
     this.allowedPluginsPath,
     this.verifyPluginStubs = true,
     this.symbols,
+    this.jobs = const [],
+    this.jobsPreviousVersion,
     this.cliOptions = const CliOptions(),
   });
 
