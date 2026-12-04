@@ -40,6 +40,7 @@ dart run uploader --yes        # no prompt, for CI
 dart run uploader --dry-run    # prints every command without running any
 dart run uploader --audit      # reports which plugins the Dart code reaches, uploads nothing
 dart run uploader --upload-symbols # retries archived symbol uploads that failed
+dart run uploader --run-job <name>  # runs one job for the current version, builds nothing
 dart run uploader --help
 ```
 
@@ -370,6 +371,68 @@ A build whose Firebase app id could not be read is read again from
 `google-services.json` or `GoogleService-Info.plist`. A pending upload whose
 destination has since been removed from `symbols` is marked skipped.
 `--dry-run` lists what it would send.
+
+## Jobs
+
+`jobs` are shell commands run once at the end of a run whose uploads all
+went through, whichever targets it uploaded to, after the project is
+restored from any plugin stubs:
+
+```yaml
+uploader:
+  jobs:
+    - name: releaseFeed
+      run: dart tool/release_feed.dart --previous-build {previousBuild} --previous-build-commit {previousBuildCommit}
+      failOnError: false # default
+```
+
+A job runs in the project folder. A failing job warns and the run goes on,
+since the build is already out; with `failOnError: true` it fails the run.
+Jobs run one after another; a failing job does not stop the ones after it.
+
+### Placeholders
+
+| Placeholder | Value |
+|---|---|
+| `{appName}`, `{version}`, `{buildNumber}`, `{fullVersion}` | the build, `--build-name` and `--build-number` winning over `pubspec.yaml` |
+| `{gitCommit}` | the commit the project is on |
+| `{platform}`, `{uploadType}` | as configured |
+| `{previousBuild}`, `{previousBuildCommit}` | the last build of the same version uploaded before this one; for the first build of a version, the previous version |
+| `{previousVersion}`, `{previousVersionCommit}` | the last build of the highest version below this one, or what `jobsPreviousVersion` names |
+
+Values are shell quoted. A job naming a placeholder the build has no value
+for, such as `{previousBuildCommit}` before any build was recorded, is
+skipped with a warning.
+
+### Release history
+
+Every run whose uploads went through records the build's version, number
+and commit in `~/.uploader/releases/<app>.json`, whether or not jobs are
+configured, so the next run knows what came before it. Uploading the same
+version and number again replaces its entry. The commit is `HEAD`: changes
+that were not committed when the build was made are not in it.
+
+`jobsPreviousVersion` replaces the previous version, for a run that should
+compare with something else, such as before any build was recorded:
+
+```yaml
+uploader:
+  jobsPreviousVersion: "2.6.3" # a recorded version, a recorded build such as 2.6.3+170, or a git commit, tag or branch
+```
+
+A recorded version stands for its last build. It also stands for the
+previous build when the version has no earlier build. A value that names
+nothing stops the run before anything is built. It stays in effect until it
+is removed, so take it out once the run it was for is done. The
+confirmation screen shows both baselines.
+
+```sh
+dart run uploader --run-job releaseFeed
+```
+
+runs one job for the version in `pubspec.yaml` without building, against
+the history as it is; a build already recorded is never its own baseline,
+so a job can be repeated after its run. `--dry-run` prints the command.
 
 ## Trimming plugins and assets
 

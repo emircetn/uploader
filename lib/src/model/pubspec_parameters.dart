@@ -2,6 +2,7 @@ import 'package:collection/collection.dart';
 import 'package:uploader/src/config/android/additional_bundle_config.dart';
 import 'package:uploader/src/constants/pubspec_keys.dart';
 import 'package:uploader/src/enum/enums.dart';
+import 'package:uploader/src/model/job_config.dart';
 import 'package:uploader/src/model/data_source.dart';
 import 'package:uploader/src/model/plugin_stub_config.dart';
 import 'package:uploader/src/model/symbols_config.dart';
@@ -65,6 +66,14 @@ class PubspecParameters {
   /// not configured, which leaves runs exactly as they were.
   final SymbolsConfig? symbols;
 
+  /// Commands run once the uploads of a run all went through. Empty when
+  /// `jobs` is not configured.
+  final List<JobConfig> jobs;
+
+  /// A recorded version or a git ref jobs take as the previous version in
+  /// place of the one the release history gives.
+  final String? jobsPreviousVersion;
+
   bool get checkIosStoreParameters => checkString(testFlightConfigPath);
 
   bool get checkAndroidStoreParameters => checkString(playStoreConfigPath);
@@ -97,6 +106,8 @@ class PubspecParameters {
     this.allowedPluginsPath,
     this.verifyPluginStubs = true,
     this.symbols,
+    this.jobs = const [],
+    this.jobsPreviousVersion,
   });
 
   factory PubspecParameters.fromPubspec(Map<dynamic, dynamic> map) {
@@ -201,7 +212,73 @@ class PubspecParameters {
       allowedPluginsPath: uploaderMap?[PubspecKeys.allowedPluginsPath],
       verifyPluginStubs: uploaderMap?[PubspecKeys.verifyPluginStubs] ?? true,
       symbols: _parseSymbols(uploaderMap?[PubspecKeys.symbols]),
+      jobs: _parseJobs(uploaderMap?[PubspecKeys.jobs]),
+      jobsPreviousVersion: _parseJobsPreviousVersion(
+        uploaderMap?[PubspecKeys.jobsPreviousVersion],
+        hasJobs: uploaderMap?[PubspecKeys.jobs] != null,
+      ),
     );
+  }
+
+  static String? _parseJobsPreviousVersion(
+    dynamic value, {
+    required bool hasJobs,
+  }) {
+    const key = PubspecKeys.jobsPreviousVersion;
+    if (value == null) return null;
+    if (value is num) {
+      throw FormatException(
+        'uploader.$key must be quoted, such as "$value", or YAML reads it '
+        "as a number",
+      );
+    }
+    if (!hasJobs) {
+      throw const FormatException(
+        "uploader.$key is read by jobs; uploader.jobs is not configured",
+      );
+    }
+    return _parseString(value, key);
+  }
+
+  static List<JobConfig> _parseJobs(dynamic value) {
+    if (value == null) return const [];
+    if (value is! Iterable) {
+      throw const FormatException(
+        "uploader.jobs must be a list of {name, run, failOnError}",
+      );
+    }
+
+    final jobs = <JobConfig>[];
+    for (final (index, job) in value.indexed) {
+      final key = "jobs[$index]";
+      if (job is! Map) {
+        throw FormatException("uploader.$key must be a map with name and run");
+      }
+      _checkKeys(job, key, const {
+        PubspecKeys.name,
+        PubspecKeys.run,
+        PubspecKeys.failOnError,
+      });
+
+      final name = _parseString(job[PubspecKeys.name], "$key.name");
+      if (name == null) throw FormatException("uploader.$key.name is required");
+      if (jobs.any((other) => other.name == name)) {
+        throw FormatException("uploader.jobs has two jobs named $name");
+      }
+
+      final run = _parseString(job[PubspecKeys.run], "$key.run");
+      if (run == null) throw FormatException("uploader.$key.run is required");
+
+      final failOnError = job[PubspecKeys.failOnError] ?? false;
+      if (failOnError is! bool) {
+        throw FormatException(
+          "uploader.$key.failOnError must be true or false, not $failOnError",
+        );
+      }
+
+      jobs.add(JobConfig(name: name, run: run, failOnError: failOnError));
+    }
+    return jobs;
   }
 
   static List<AdditionalBundleConfig> _parseAdditionalBundles(

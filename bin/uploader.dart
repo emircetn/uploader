@@ -1,12 +1,16 @@
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:uploader/src/helper/git_helper.dart';
 import 'package:uploader/src/helper/parse_helper.dart';
 import 'package:uploader/src/helper/pubspec_helper.dart';
 import 'package:uploader/src/helper/upload_helper.dart';
 import 'package:uploader/src/manager/uploader_manager.dart';
 import 'package:uploader/src/model/cli_options.dart';
 import 'package:uploader/src/model/pubspec_parameters.dart';
+import 'package:uploader/src/service/job_service.dart';
+import 'package:uploader/src/service/process_service.dart';
+import 'package:uploader/src/service/release_history.dart';
 import 'package:uploader/src/service/symbol/symbol_service.dart';
 import 'package:uploader/src/util/logger.dart';
 import 'package:uploader/src/util/printer.dart';
@@ -41,6 +45,13 @@ void main(List<String> arguments) async {
           'Retry every archived symbol upload that is still pending. Nothing '
           'is built.',
     )
+    ..addOption(
+      'run-job',
+      valueHelp: 'name',
+      help:
+          'Run one job of uploader.jobs for the current version without '
+          'building or uploading anything.',
+    )
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Show this help text.')
     ..addFlag('version', negatable: false, help: 'Print the uploader version.');
 
@@ -63,6 +74,7 @@ void main(List<String> arguments) async {
     dryRun: args.flag('dry-run'),
     audit: args.flag('audit'),
     uploadSymbols: args.flag('upload-symbols'),
+    runJob: args.option('run-job'),
   );
 
   final pubspecHelper = PubspecHelper();
@@ -73,6 +85,11 @@ void main(List<String> arguments) async {
   if (pubspecParameters == null) {
     Printer.error("pubspec parameters could not be parsed");
     exitCode = 1;
+    return;
+  }
+
+  if (cliOptions.runJob case final jobName?) {
+    if (!await _runJob(jobName, pubspecParameters, cliOptions)) exitCode = 1;
     return;
   }
 
@@ -137,4 +154,62 @@ Future<bool> _uploadPendingSymbols(
     return Printer.error("[symbols] ${e.message}");
   }
   return await symbolService.uploadPending();
+}
+
+/// Runs one job for the version in `pubspec.yaml`, compared with the builds
+/// the release history recorded before it, without building anything.
+Future<bool> _runJob(
+  String name,
+  PubspecParameters pubspecParameters,
+  CliOptions cliOptions,
+) async {
+  final jobs = pubspecParameters.jobs;
+  final job = jobs.where((job) => job.name == name).firstOrNull;
+  if (job == null) {
+    return Printer.error(
+      jobs.isEmpty
+          ? "--run-job needs an uploader.jobs section in pubspec.yaml"
+          : "no job named $name; uploader.jobs has "
+                "${jobs.map((job) => job.name).join(", ")}",
+    );
+  }
+
+  final appDetail = await ParseHelper().getAppDetails();
+  if (appDetail == null) return Printer.error("app detail not found");
+
+  final projectRoot = Directory.current.path;
+  final JobContext context;
+  try {
+    context = JobContext.resolve(
+      appDetail: appDetail,
+      buildParameters: pubspecParameters.extraBuildParameters ?? const [],
+      platform: pubspecParameters.platform,
+      uploadType: pubspecParameters.uploadType,
+      history: ReleaseHistory.forApp(
+        appDetail.appName,
+        projectRoot: projectRoot,
+        environment: Platform.environment,
+      ),
+      git: GitHelper(projectRoot: projectRoot),
+      previousVersionRef: pubspecParameters.jobsPreviousVersion,
+    );
+  } on FormatException catch (e) {
+    return Printer.error("[jobs] ${e.message}");
+  } on StateError catch (e) {
+    return Printer.error("[jobs] ${e.message}");
+  }
+
+  Printer.info(
+    "[job $name] ${context.fullVersion}, previous build "
+    "${context.baseline.previousBuild?.description ?? "none recorded"}, "
+    "previous version "
+    "${context.baseline.previousVersion?.description ?? "none recorded"}",
+  );
+
+  final outcome = await JobService(
+    jobs: [job],
+    processService: ProcessService(dryRun: cliOptions.dryRun),
+    projectRoot: projectRoot,
+  ).run(job, context);
+  return outcome == JobOutcome.done;
 }

@@ -61,4 +61,8 @@ class PubspecKeys {
   static const String commands = 'commands';
   static const String name = 'name';
   static const String run = 'run';
+
+  static const String jobs = 'jobs';
+  static const String jobsPreviousVersion = 'jobsPreviousVersion';
+  static const String failOnError = 'failOnError';
 }

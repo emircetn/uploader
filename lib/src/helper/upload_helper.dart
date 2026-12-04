@@ -215,6 +215,8 @@ class UploadHelper {
       allowedPluginsPath: pubspecParameters.allowedPluginsPath,
       verifyPluginStubs: pubspecParameters.verifyPluginStubs,
       symbols: pubspecParameters.symbols,
+      jobs: pubspecParameters.jobs,
+      jobsPreviousVersion: pubspecParameters.jobsPreviousVersion,
       cliOptions: cliOptions,
     );
   }
