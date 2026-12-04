@@ -97,6 +97,7 @@ class UploadHelper {
         skslPath: pubspecParameters.androidSkslPath,
         accountConfig: androidAccountConfig,
         releaseStatus: pubspecParameters.androidReleaseStatus,
+        additionalBundles: pubspecParameters.androidAdditionalBundles,
       );
     }
 

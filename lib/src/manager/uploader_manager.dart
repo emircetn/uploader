@@ -395,6 +395,9 @@ class UploaderManager {
       info.writeln(
         _formatField("Release Status", playStoreConfig.releaseStatus.value),
       );
+      for (final bundle in playStoreConfig.additionalBundles) {
+        info.writeln(_formatField("Bundle (${bundle.module})", bundle.track));
+      }
     }
 
     Printer.info("$info");

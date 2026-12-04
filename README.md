@@ -59,6 +59,7 @@ uploader:
     track: internal # internal, alpha, beta
     releaseStatus: completed # completed, draft. default: completed
     skslPath: null
+    additionalBundles: [] # see "Wear OS and other form factors"
   appDistributionConfig:
     androidBuildType: abb # abb, apk
     androidTesters:
@@ -133,6 +134,56 @@ test tracks and the production rollout stays a Play Console decision.
 
 Only `platform` and `uploadType` are required. Every other key falls back to
 the default shown above.
+
+### Wear OS and other form factors
+
+An app can ship more than the Flutter bundle under the same package name, such
+as a Wear OS app in its own Gradle module. `additionalBundles` uploads each such
+module's bundle in the same Play edit as the Flutter one, released on the
+module's form factor track. The edit is committed only when every bundle and
+every track went through, so the phone and the watch builds are published
+together or not at all.
+
+```yaml
+uploader:
+  playStoreConfig:
+    path: android/deploy_config.json
+    track: internal
+    additionalBundles:
+      - module: wear
+        formFactor: wear
+```
+
+| Key | Required | Default |
+|---|---|---|
+| `module` | yes | Gradle module, as `settings.gradle` includes it, such as `wear` or `features:wear` |
+| `formFactor` | yes | `wear`, `tv`, `automotive` or `android_xr` |
+| `track` | no | the main track on the form factor's track: `wear:internal` for `track: internal`. Must start with the form factor's prefix, such as `wear:` |
+
+How it runs:
+
+- Nothing extra is built. `flutter build appbundle` runs Gradle's
+  `bundleRelease` (or `bundle<Flavor>Release`) without naming a project, and
+  Gradle runs a task named that way in every module that has it. A module
+  `settings.gradle` includes is therefore built by the store build, with the
+  JDK and the build environment Flutter uses.
+- Flutter writes `flutter.versionCode` and `flutter.versionName` to
+  `android/local.properties` before Gradle starts, so a module reading them
+  there follows `--build-number` and `--build-name`.
+- With `--flavor`, the module is built only if it has the same flavor.
+- The bundle is found in `build/<module>/outputs/bundle/` or
+  `android/<module>/build/outputs/bundle/`. Bundles an earlier build left there
+  are removed before the store build, so the uploaded one is always this run's.
+- Additional bundles go to Play only. App Distribution and crash symbol
+  uploads cover the Flutter app alone.
+
+Before the first upload:
+
+- Add the form factor in Play Console (Test and release > Advanced settings >
+  Form factors). Without it the track update fails and nothing is committed.
+- Sign the module with the same upload key as the app.
+- Give the module version codes that never collide with the app's, such as
+  `100000000 + flutter.versionCode` read from `local.properties`.
 
 ## iOS size check
 

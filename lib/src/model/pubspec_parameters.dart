@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:uploader/src/config/android/additional_bundle_config.dart';
 import 'package:uploader/src/constants/pubspec_keys.dart';
 import 'package:uploader/src/enum/enums.dart';
 import 'package:uploader/src/model/data_source.dart';
@@ -18,6 +19,10 @@ class PubspecParameters {
   final AndroidTrack androidTrack;
   final String? androidSkslPath;
   final ReleaseStatus androidReleaseStatus;
+
+  /// Bundles of other Gradle modules, such as a Wear OS app, uploaded with
+  /// the Flutter bundle. Empty when `additionalBundles` is not configured.
+  final List<AdditionalBundleConfig> androidAdditionalBundles;
 
   //appDistribution
   final AndroidBuildType appDistributionAndroidBuildType;
@@ -72,6 +77,7 @@ class PubspecParameters {
     this.androidTrack = AndroidTrack.internal,
     required this.androidSkslPath,
     this.androidReleaseStatus = ReleaseStatus.completed,
+    this.androidAdditionalBundles = const [],
     this.appDistributionAndroidBuildType = AndroidBuildType.abb,
     required this.appDistributionAndroidTesters,
     required this.appDistributionIosTesters,
@@ -104,6 +110,12 @@ class PubspecParameters {
         appDistributionConfig?[PubspecKeys.androidTesters];
     final iosTestersMap = appDistributionConfig?[PubspecKeys.iosTesters];
 
+    final androidTrack =
+        AndroidTrack.values.firstWhereOrNull(
+          (track) => track.value == playStoreConfigMap?[PubspecKeys.track],
+        ) ??
+        AndroidTrack.internal;
+
     return PubspecParameters(
       uploadType: uploaderMap == null
           ? null
@@ -118,11 +130,7 @@ class PubspecParameters {
             ),
       testFlightConfigPath: testFlightConfigMap?[PubspecKeys.path],
       playStoreConfigPath: playStoreConfigMap?[PubspecKeys.path],
-      androidTrack:
-          AndroidTrack.values.firstWhereOrNull(
-            (track) => track.value == playStoreConfigMap?[PubspecKeys.track],
-          ) ??
-          AndroidTrack.internal,
+      androidTrack: androidTrack,
       androidSkslPath: playStoreConfigMap?[PubspecKeys.skslPath],
       androidReleaseStatus:
           ReleaseStatus.values.firstWhereOrNull(
@@ -130,6 +138,10 @@ class PubspecParameters {
                 status.value == playStoreConfigMap?[PubspecKeys.releaseStatus],
           ) ??
           ReleaseStatus.completed,
+      androidAdditionalBundles: _parseAdditionalBundles(
+        playStoreConfigMap?[PubspecKeys.additionalBundles],
+        mainTrack: androidTrack,
+      ),
       appDistributionAndroidBuildType:
           AndroidBuildType.values.firstWhereOrNull(
             (buildType) =>
@@ -190,6 +202,67 @@ class PubspecParameters {
       verifyPluginStubs: uploaderMap?[PubspecKeys.verifyPluginStubs] ?? true,
       symbols: _parseSymbols(uploaderMap?[PubspecKeys.symbols]),
     );
+  }
+
+  static List<AdditionalBundleConfig> _parseAdditionalBundles(
+    dynamic value, {
+    required AndroidTrack mainTrack,
+  }) {
+    const key =
+        "${PubspecKeys.playStoreConfig}.${PubspecKeys.additionalBundles}";
+    if (value == null) return const [];
+    if (value is! Iterable) {
+      throw const FormatException(
+        "uploader.$key must be a list, such as [{module: wear, formFactor: wear}]",
+      );
+    }
+
+    final bundles = <AdditionalBundleConfig>[];
+    for (final (index, bundle) in value.indexed) {
+      final itemKey = "$key[$index]";
+      if (bundle is! Map) {
+        throw FormatException(
+          "uploader.$itemKey must be a map with module and formFactor",
+        );
+      }
+      _checkKeys(bundle, itemKey, const {
+        PubspecKeys.module,
+        PubspecKeys.formFactor,
+        PubspecKeys.track,
+      });
+
+      final module = _parseString(
+        bundle[PubspecKeys.module],
+        "$itemKey.module",
+      );
+      if (module == null) {
+        throw FormatException("uploader.$itemKey.module is required");
+      }
+
+      final formFactorValue = bundle[PubspecKeys.formFactor];
+      final formFactor = FormFactor.values.firstWhereOrNull(
+        (formFactor) => formFactor.value == formFactorValue,
+      );
+      if (formFactor == null) {
+        throw FormatException(
+          "uploader.$itemKey.formFactor must be one of "
+          "${FormFactor.values.map((formFactor) => formFactor.value).join(", ")}",
+        );
+      }
+
+      final track =
+          _parseString(bundle[PubspecKeys.track], "$itemKey.track") ??
+          "${formFactor.value}:${mainTrack.value}";
+      if (!track.startsWith("${formFactor.value}:")) {
+        throw FormatException(
+          "uploader.$itemKey.track must start with '${formFactor.value}:', "
+          "not $track",
+        );
+      }
+
+      bundles.add(AdditionalBundleConfig(module: module, track: track));
+    }
+    return bundles;
   }
 
   static SymbolsConfig? _parseSymbols(dynamic value) {
