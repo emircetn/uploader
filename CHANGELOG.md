@@ -1,3 +1,7 @@
+## 1.4.1
+
+- Fixed the process not exiting at the end of a run when `enableLogFileCreation` is on: the log file's Ctrl+C handler is now removed when the log is closed
+
 ## 1.4.0
 
 ### Wear OS and other form factors
