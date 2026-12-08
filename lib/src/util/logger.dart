@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 class Logger {
@@ -13,6 +14,10 @@ class Logger {
   IOSink? logSink;
   bool isInitialized = false;
 
+  /// Cancelled on [close]: a live signal subscription keeps the process from
+  /// exiting.
+  StreamSubscription<ProcessSignal>? _sigintSubscription;
+
   void init() {
     if (isInitialized) return;
 
@@ -20,7 +25,7 @@ class Logger {
 
     final logFilePath = '${Directory.current.path}/uploader_log_$date.txt';
     logSink = File(logFilePath).openWrite(mode: FileMode.append);
-    ProcessSignal.sigint.watch().listen((_) async {
+    _sigintSubscription = ProcessSignal.sigint.watch().listen((_) async {
       await close();
       exit(0);
     });
@@ -35,6 +40,8 @@ class Logger {
   Future<void> close() async {
     if (!isInitialized) return;
 
+    await _sigintSubscription?.cancel();
+    _sigintSubscription = null;
     await logSink!.flush();
     await logSink!.close();
     isInitialized = false;
